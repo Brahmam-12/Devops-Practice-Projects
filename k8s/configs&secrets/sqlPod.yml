@@ -1,0 +1,14 @@
+apiVersion: v1
+kind: Pod
+metadata:
+  name: sql
+  namespace: my-app
+  label:
+    app: sql-service
+spec:
+  containers:
+    - name: sql
+      image: sql:8.0
+      ports:
+        containerPort: 3306
+      

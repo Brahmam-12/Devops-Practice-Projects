@@ -1,0 +1,13 @@
+rsg_name = "netflix-rsg"
+location = "Canada Central"
+acr = "netflixacr"
+admin_enabled = false
+aks = "netflixcluster"
+node_count = 2
+node_name = "netflixdevpool"
+vm_size_name = "Standard_D2s_v2"
+dns_prefix = "netflixdns"
+web_app_name = "dev-app"
+sku = "Standard_D2s_v2"
+service_plan_name = "netflix-sp"
+os_type = "Linux"

@@ -1,0 +1,51 @@
+# First, you apply your Deployment file (kubectl apply -f deployment.yaml).
+# 1) The API Server receives the file and writes the intent to the cluster's database (etcd).
+# 2) The Deployment Controller sees this and creates a ReplicaSet, which in turn creates the Pod definitions.
+# 3) The Scheduler assigns these new pods to a specific worker node based on available resources.
+# 4) kubelet takes action: The kubelet daemon running on that specific worker node notices that pods have been assigned to it.
+#   It talks to the Container Runtime (containerd) to download your image and start the containers.
+#   It talks to the CNI Plugin (like Calico or Flannel) to allocate a unique, real Pod IP address for each container.
+#   It starts running your readiness probes to make sure the app inside the container is fully booted up.
+# 5) Reporting Status: Once the pods pass their readiness checks, kubelet updates the API Server, marking the pods as Running and Ready.
+
+
+apiVersion: apps/v1
+kind: deployment
+
+metadata:
+  name: nginx-service
+  namespace: microservice
+
+spec:
+  replicas: 3
+  strategy:
+    type: RollingUpdate
+    rollingUpdate:
+      maxSurge: 1 # spin up 1 NEW pod before killing any old pod
+      maxUnavailable: 0 # never remove an old pod until replacement passes readinessProbe
+
+  
+  selector:
+    matchLabels:
+      app: nginx
+  
+  template:
+    metadata:
+      label:
+        app: nginx
+    spec:
+      serviceAccountName: nginx-service
+      containers:
+        - name: nginx-service
+          image: acr-image
+          ports:
+            - containerPort: 3000
+          envFrom:
+            - configMapRef:
+                name: nginx-service-config
+          
+          env:
+            - name: DB_USER
+              valueFrom:
+                secretKeyRef:
+                  name
