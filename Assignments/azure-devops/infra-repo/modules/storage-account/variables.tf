@@ -7,3 +7,6 @@ variable "location" {
 variable "rsg" {
   type = string
 }
+variable "container" {
+  type = string
+}

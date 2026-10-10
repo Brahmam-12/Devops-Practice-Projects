@@ -1,0 +1,29 @@
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: cart
+  namespace: netflix
+spec:
+  replicas: 1
+  selector:
+    matchLabels:
+      app: cart
+  template:
+    metadata:
+      labels:
+        app: cart
+    spec:
+      containers:
+        - name: cart
+          image: nginx:latest
+          ports:
+            - containerPort: 80
+          volumeMounts:
+            - name: cart-volume
+              mountPath: "/usr/share/nginx/html"
+              subPath: cart
+
+      volumes:
+        - name: cart-volume
+          persistentVolumeClaim:
+            claimName: netflix-pvc
