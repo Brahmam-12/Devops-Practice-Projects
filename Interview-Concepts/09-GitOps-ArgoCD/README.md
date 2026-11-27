@@ -700,7 +700,7 @@ kubectl argo rollouts promote payments-api
 kubectl argo rollouts abort payments-api
 ```
 
-> **Follow-up trap:** "Argo Rollouts aborted the canary, but Argo CD shows the app as Degraded and OutOfSync is fine — what do we do?" The rollback was to the stable ReplicaSet at runtime, but Git still declares the bad version. Revert the image in Git to make the declared state match, otherwise the next sync retries the bad version.
+> **Follow-up trap:** "Argo Rollouts aborted the canary and Argo CD shows the app as Degraded, even though it's Synced. What now?" The rollback was to the stable ReplicaSet at runtime, but Git still declares the bad version. Revert the image in Git to make the declared state match, otherwise the next sync retries the bad version.
 
 ### Q35. Blue-green vs canary with Argo Rollouts — when do you use each?
 **Level:** Intermediate

@@ -725,3 +725,588 @@ kubectl run -it nc --image=busybox:1.36 --rm -- nc -zv mydb.database.windows.net
 > **Follow-up trap:** "DNS resolves the private IP but connection hangs?" — Azure SQL **Redirect** connection policy requires ports **11000–11999** to the database hosts in addition to 1433 (inside Azure). A firewall/NSG allowing only 1433 breaks it; allow the range or use Proxy policy.
 
 ---
+## 6. App Service, Functions, Container Apps
+
+### Q55. How does App Service work — plans, scaling, and deployment slots?
+**Level:** Intermediate
+
+**App Service is managed web hosting where apps run on an App Service Plan (the VM fleet you pay for, by SKU tier); multiple apps can share a plan; scale up = bigger SKU, scale out = more instances (manual, autoscale rules, or automatic scaling); deployment slots are live staging environments you swap with production.**
+
+```bash
+az webapp deployment slot create -g rg -n app-prod --slot staging
+az webapp deploy -g rg -n app-prod --slot staging --src-path app.zip
+az webapp deployment slot swap -g rg -n app-prod --slot staging --target-slot production
+```
+
+Slot swap warms up the staging instances first, then swaps routing — near-zero downtime and instant rollback (swap back).
+
+> **Follow-up trap:** "Staging slot connected to the prod DB after swap?" — App settings/connection strings **swap with the code** unless marked **deployment slot setting** (sticky). Mark environment-specific settings sticky. Also: App Service networking — inbound privacy via Private Endpoint, outbound into a VNet via **VNet integration** (they're separate features).
+
+### Q56. Azure Functions hosting plans?
+**Level:** Intermediate
+
+**Flex Consumption (recommended serverless: per-execution billing, VNet integration, always-ready instances, fast scale), Consumption (legacy serverless — Linux Consumption is on a retirement path), Premium (Elastic Premium: pre-warmed instances, no cold start, VNet), and Dedicated (App Service plan) — plus hosting in Container Apps.**
+
+| Plan | Cold start | VNet | Scale | Use |
+|---|---|---|---|---|
+| Flex Consumption | Mitigated with always-ready | Yes | Fast, per-function | Default new serverless |
+| Consumption | Yes | No | Event-driven | Legacy/simple |
+| Premium | No (pre-warmed) | Yes | Elastic | Latency-sensitive, long-running |
+| Dedicated | No (Always On) | Yes | Manual/autoscale | Existing plan capacity |
+
+Key concepts: triggers and bindings, Durable Functions (orchestrations, fan-out/fan-in), host.json, `AzureWebJobsStorage`.
+
+> **Follow-up trap:** "Function stops triggering after you locked down the storage account?" — The Functions runtime depends on its storage account (`AzureWebJobsStorage`) for triggers/leases; network-restricting it requires VNet integration and private endpoints for blob/queue/table (and file where used), or identity-based connections.
+
+### Q57. What is Azure Container Apps and when do you choose it over AKS?
+**Level:** Intermediate
+
+**Container Apps is a serverless container platform built on Kubernetes with KEDA autoscaling (including scale-to-zero), Envoy ingress, revisions with traffic splitting, Dapr integration, and jobs — without exposing the Kubernetes API.**
+
+| | Container Apps | AKS | App Service |
+|---|---|---|---|
+| K8s API access | No | Yes | No |
+| Scale to zero | Yes (KEDA) | With KEDA/NAP | No |
+| Ops burden | Low | High | Lowest |
+| Custom operators/CRDs, service mesh, DaemonSets | No | Yes | No |
+| Best for | Microservices, event-driven, APIs | Platform teams, complex workloads | Web apps/APIs (code or container) |
+
+> **Follow-up trap:** "Container Apps revisions — single vs multiple mode?" — Single: new revision replaces old automatically. Multiple: keep several active and split traffic by weight (canary/blue-green) — deactivate old revisions manually.
+
+### Q58. How do you choose Azure compute for a new service?
+**Level:** Basic
+
+**VM/VMSS when you need OS control or legacy software; App Service for web apps/APIs with minimal ops; Functions for event-driven short tasks; Container Apps for containerized microservices without Kubernetes ops; AKS when you need full Kubernetes; Batch for HPC/batch jobs.**
+
+> **Follow-up trap:** "Why not just put everything on AKS?" — Operational cost: upgrades, node management, security patching, networking expertise. Choose the highest abstraction that meets requirements.
+
+### Q59. How do you secure App Service / Functions?
+**Level:** Intermediate
+
+**Managed identity for outbound auth (Key Vault references in app settings), Private Endpoint for inbound privacy or access restrictions (IP/service tag/Front Door header), VNet integration for outbound, HTTPS-only + minimum TLS, built-in authentication (Easy Auth) with Entra, disable FTP/basic publishing credentials, and Defender for App Service.**
+
+```
+@Microsoft.KeyVault(SecretUri=https://kv-prod.vault.azure.net/secrets/DbPassword/)
+```
+
+> **Follow-up trap:** "Key Vault reference shows an error in the portal?" — The app's managed identity lacks `Key Vault Secrets User` (or get permission), or Key Vault firewall blocks the app — need VNet integration + route to the KV private endpoint (and set `vnetRouteAllEnabled`/outbound routing accordingly).
+
+---
+
+## 7. Storage
+
+### Q60. What does a storage account contain and what account types exist?
+**Level:** Basic
+
+**A storage account is a namespace for Blob (incl. Data Lake Gen2 with hierarchical namespace), Files, Queues, and Tables; General-purpose v2 is the standard type, with Premium block blob, Premium file shares, and Premium page blob types for low latency.**
+
+> **Follow-up trap:** "Enable hierarchical namespace later?" — It's possible to upgrade an existing account to ADLS Gen2 in many cases, but it's one-way and some features aren't compatible — decide at creation for analytics workloads.
+
+### Q61. Explain blob access tiers.
+**Level:** Basic
+
+**Hot (frequent access, highest storage cost, lowest access cost), Cool (infrequent, min 30 days), Cold (rarely accessed, min 90 days), and Archive (offline, min 180 days, rehydration takes hours) — managed with lifecycle management policies.**
+
+| Tier | Online | Min retention (early deletion charge) | Retrieval |
+|---|---|---|---|
+| Hot | Yes | — | ms |
+| Cool | Yes | 30 days | ms |
+| Cold | Yes | 90 days | ms |
+| Archive | **No** | 180 days | Rehydrate: hours (Standard up to ~15h, High priority faster) |
+
+```json
+{
+  "rules": [{
+    "name": "logs", "enabled": true, "type": "Lifecycle",
+    "definition": {
+      "filters": {"blobTypes": ["blockBlob"], "prefixMatch": ["logs/"]},
+      "actions": {"baseBlob": {
+        "tierToCool": {"daysAfterModificationGreaterThan": 30},
+        "tierToArchive": {"daysAfterModificationGreaterThan": 90},
+        "delete": {"daysAfterModificationGreaterThan": 365}}}
+    }
+  }]
+}
+```
+
+> **Follow-up trap:** "Read an archived blob directly?" — You can't; rehydrate by changing tier or copying to an online tier first. Archive isn't supported with ZRS/GZRS redundancy.
+
+### Q62. Explain storage redundancy: LRS, ZRS, GRS, RA-GRS, GZRS, RA-GZRS.
+**Level:** Intermediate
+
+**LRS keeps 3 copies in one datacenter; ZRS keeps 3 copies across availability zones; GRS = LRS + async copy to the paired region (LRS there, 6 copies total); GZRS = ZRS + async copy to the paired region; RA-* adds read access to the secondary endpoint.**
+
+| Option | Survives | Secondary readable | RPO to secondary |
+|---|---|---|---|
+| LRS | Disk/rack failure | — | — |
+| ZRS | Zone failure | — | — |
+| GRS | Region failure (after failover) | No | Async (typically < 15 min, no SLA except with priority replication) |
+| RA-GRS | Region failure | **Yes** (`-secondary` endpoint) | Async |
+| GZRS | Zone + region | No | Async |
+| RA-GZRS | Zone + region | Yes | Async |
+
+> **Follow-up trap:** "After a customer-initiated failover, is my account still geo-redundant?" — After an unplanned failover the account becomes **LRS** in the new primary until you reconfigure geo-redundancy, and any data not yet replicated is lost (check `Last Sync Time`). Planned failover exists for DR drills without data loss.
+
+### Q63. SAS tokens vs access keys vs Entra ID auth?
+**Level:** Intermediate
+
+**Access keys give full control over the whole account (like root); SAS tokens grant scoped, time-limited permissions — user delegation SAS (signed with Entra credentials, recommended), service SAS, or account SAS (both signed with an account key); Entra ID RBAC with managed identities is the preferred auth.**
+
+| | Access key | Account/Service SAS | User delegation SAS | Entra ID (RBAC) |
+|---|---|---|---|---|
+| Signed by | — | Account key | Entra credentials | — |
+| Scope | Everything | Configurable | Blob/ADLS | Role + scope |
+| Revocation | Rotate key (breaks all) | Rotate key or stored access policy | Revoke user delegation keys | Remove role |
+| Audit identity | No | No | Yes (who created it) | Yes |
+
+```bash
+az storage blob generate-sas --account-name stapp -c reports -n q3.pdf \
+  --permissions r --expiry 2026-12-01T00:00Z --auth-mode login --as-user --https-only
+az storage account update -g rg -n stapp --allow-shared-key-access false
+```
+
+> **Follow-up trap:** "How do you revoke a leaked account SAS?" — You can't revoke an ad-hoc SAS individually: rotate the account key that signed it (or use **stored access policies** for service SAS so you can delete the policy). This is why you disable shared key access and use user delegation SAS.
+
+### Q64. How do you protect blobs from deletion and ransomware?
+**Level:** Intermediate
+
+**Enable soft delete for blobs and containers, blob versioning, point-in-time restore (block blobs), resource locks on the account, immutable storage (time-based retention or legal hold, locked policies for WORM), and Azure Backup vaulted backups for blobs.**
+
+> **Follow-up trap:** "Locked time-based retention policy — can an admin shorten it?" — No; once locked, retention can only be extended, and the account/container can't be deleted while immutable blobs exist. Test unlocked first.
+
+### Q65. How do you restrict network access to a storage account?
+**Level:** Intermediate
+
+**Disable public network access and use Private Endpoints (per sub-resource: blob, file, queue, table, dfs, web), or keep public endpoint with the storage firewall allowing selected VNets (service endpoints), IPs, and resource instances / trusted Microsoft services.**
+
+> **Follow-up trap:** "Portal shows 'This request is not authorized' when browsing blobs after locking down?" — Your browser/client is outside the allowed networks; the data-plane calls go from your machine, not from Azure. Use a jump host in the VNet or temporarily allow your IP.
+
+---
+
+## 8. Databases
+
+### Q66. Azure SQL Database vs SQL Managed Instance vs SQL Server on VM?
+**Level:** Intermediate
+
+**Azure SQL Database is a fully managed single database/elastic pool (PaaS, DB-scoped features); SQL Managed Instance is near-100% SQL Server compatibility (instance features like SQL Agent, cross-DB queries, CLR) as PaaS in your VNet; SQL Server on VM gives full OS control (IaaS).**
+
+Purchasing: **DTU** (bundled) or **vCore** (General Purpose, Business Critical, Hyperscale), serverless compute (auto-pause) for single DBs.
+
+| Tier | Storage | HA | Use |
+|---|---|---|---|
+| General Purpose | Remote premium storage | Failover to spare compute | Most workloads |
+| Business Critical | Local SSD, Always On AG (4 replicas, 1 readable) | Fast failover, read scale-out | Low latency, high IO |
+| Hyperscale | Distributed page servers, up to 100+ TB | Named/HA replicas, fast backups/restore | Large/growing DBs |
+
+> **Follow-up trap:** "Zone redundancy?" — Available for most tiers (General Purpose, Business Critical, Hyperscale) in supported regions — it must be enabled; it isn't automatic.
+
+### Q67. Geo-replication vs failover groups (Azure SQL)?
+**Level:** Advanced
+
+**Active geo-replication creates readable secondaries per database (up to 4) with manual failover and per-database endpoints; failover groups manage a group of databases (or a whole Managed Instance) with listener endpoints (`<fog>.database.windows.net` read-write, `<fog>.secondary...` read-only) that stay the same after failover, with optional automatic failover policy.**
+
+> **Follow-up trap:** "Why does the connection string stay valid after failover?" — Apps use the failover-group **listener** DNS name, which is repointed. With geo-replication alone, apps must change connection strings. Also, async replication means forced failover can lose recent transactions (RPO ~seconds).
+
+### Q68. Azure Database for PostgreSQL Flexible Server — HA and networking?
+**Level:** Intermediate
+
+**Flexible Server (Single Server was retired March 2025) offers zone-redundant HA (standby in another zone, synchronous) or same-zone HA, read replicas (including cross-region), PITR backups up to 35 days with geo-redundant backup option, and two networking modes: private access (VNet integration into a delegated subnet) or public access with firewall rules + Private Endpoint.**
+
+```bash
+az postgres flexible-server create -g rg -n pg-prod --tier GeneralPurpose \
+  --sku-name Standard_D4ds_v5 --high-availability ZoneRedundant \
+  --zone 1 --standby-zone 2 --vnet vnet-spoke --subnet snet-pg \
+  --private-dns-zone pg-prod.private.postgres.database.azure.com
+```
+
+> **Follow-up trap:** "Switch from VNet-integrated (private access) to Private Endpoint later?" — The networking mode is chosen at creation; changing it historically required recreating/migrating the server — choose carefully (check current docs for migration options). Also use PgBouncer (built-in) for connection pooling and Entra auth instead of passwords.
+
+### Q69. What are Cosmos DB's consistency levels?
+**Level:** Advanced
+
+**Five levels, from strongest to weakest: Strong, Bounded Staleness, Session (default), Consistent Prefix, and Eventual — trading consistency for latency, availability and throughput (RU cost).**
+
+| Level | Guarantee | Typical use |
+|---|---|---|
+| Strong | Linearizable reads | Financial; not available with multi-region writes |
+| Bounded staleness | Reads lag by at most K versions or T time | Global apps needing near-strong |
+| Session | Read-your-writes, monotonic within a session | Default; user-centric apps |
+| Consistent prefix | No out-of-order reads | Social feeds |
+| Eventual | No ordering guarantee | Counters, likes |
+
+> **Follow-up trap:** "Strong consistency across regions costs what?" — Higher write latency (must commit across regions) and 2x RU for reads vs weaker levels; it's incompatible with multi-region writes.
+
+### Q70. How do you design a Cosmos DB partition key, and what is an RU?
+**Level:** Advanced
+
+**A Request Unit normalizes the cost of operations (≈1 RU for a 1 KB point read); throughput is provisioned (manual/autoscale) or serverless; the partition key must have high cardinality and spread both storage and request load evenly, ideally appearing in most query filters.**
+
+Limits: a logical partition maxes at 20 GB; cross-partition queries fan out and cost more RUs; hierarchical partition keys help multi-tenant hot spots.
+
+> **Follow-up trap:** "429 Too Many Requests at low average RU?" — Hot logical/physical partition, since provisioned RUs are divided across physical partitions. Fix the key (synthetic/hierarchical), not just the RU number.
+
+---
+
+## 9. Key Vault
+
+### Q71. Key Vault access policies vs Azure RBAC?
+**Level:** Intermediate
+
+**Access policies are the legacy vault-level permission model (per identity, per object type — all secrets or none); Azure RBAC for Key Vault is the recommended model — roles like Key Vault Secrets User/Officer, Crypto User, Administrator assignable down to individual secrets, governed by PIM and Azure Policy.**
+
+| | Access policies | Azure RBAC |
+|---|---|---|
+| Granularity | Vault-wide per object type | Vault or individual secret/key/cert |
+| Who can grant | Anyone with `Microsoft.KeyVault/vaults/write` (Contributor!) | Only role-assignment writers (Owner/UAA/RBAC Admin) |
+| PIM / Conditions | No | Yes |
+| Status | Legacy | Default for newer API versions — recommended |
+
+```bash
+az keyvault update -g rg -n kv-prod --enable-rbac-authorization true
+az role assignment create --assignee <miObjectId> --role "Key Vault Secrets User" \
+  --scope $(az keyvault show -n kv-prod --query id -o tsv)/secrets/DbPassword
+```
+
+> **Follow-up trap:** "Why is the access-policy model a privilege-escalation risk?" — A Contributor on the vault can add an access policy granting themselves full secret access. With RBAC, Contributor can't grant data-plane access. Switching models on an existing vault immediately invalidates existing access policies — plan role assignments first.
+
+### Q72. What are soft delete and purge protection in Key Vault?
+**Level:** Intermediate
+
+**Soft delete (mandatory, 7–90 days retention) keeps deleted vaults/objects recoverable; purge protection prevents anyone — including admins — from permanently purging them until retention ends.**
+
+> **Follow-up trap:** "Terraform destroy then apply fails: vault name already exists?" — The vault is soft-deleted and its name is reserved; recover it or (if no purge protection) purge it. With purge protection on, you must wait out the retention period or pick a new name.
+
+### Q73. Key Vault Standard vs Premium vs Managed HSM, and how are keys rotated?
+**Level:** Advanced
+
+**Standard uses software-protected keys; Premium adds HSM-protected keys (FIPS 140 validated HSMs, multi-tenant); Managed HSM is a single-tenant, customer-controlled HSM pool for strict compliance; keys can auto-rotate via rotation policies, secrets via Event Grid near-expiry events + Functions or service-native rotation.**
+
+> **Follow-up trap:** "Customer-managed key for storage rotated — do you need to re-encrypt?" — No; services using versionless key URIs automatically pick up the new key version (wrapping the data encryption key again), without re-encrypting data.
+
+---
+
+## 10. Monitoring & KQL
+
+### Q74. Azure Monitor vs Log Analytics vs Application Insights?
+**Level:** Basic
+
+**Azure Monitor is the umbrella platform (metrics, logs, alerts, workbooks); Log Analytics workspaces store and query log data with KQL; Application Insights is Monitor's APM feature (requests, dependencies, exceptions, traces, availability tests) storing data in a Log Analytics workspace (workspace-based).**
+
+```
+Sources: platform metrics ─────────────────► Metrics DB (93 days)
+         resource logs ── diagnostic settings ─► Log Analytics / Storage / Event Hub
+         VM/AKS ── Azure Monitor Agent + DCR ─► Log Analytics
+         apps ── OpenTelemetry/App Insights SDK ─► App Insights (workspace)
+         Prometheus ── managed Prometheus ─► Azure Monitor workspace → Managed Grafana
+```
+
+> **Follow-up trap:** "Why don't I see resource logs for my Key Vault/AKS?" — Platform **metrics** are automatic, but resource **logs** require diagnostic settings (enforce with Azure Policy DINE).
+
+### Q75. Write basic KQL queries.
+**Level:** Intermediate
+
+**KQL is a pipe-based read-only query language: start with a table, then `where`, `project`, `extend`, `summarize`, `join`, `render`.**
+
+```kusto
+// Top failing requests in the last hour (App Insights)
+AppRequests
+| where TimeGenerated > ago(1h) and Success == false
+| summarize failures = count() by Name, ResultCode
+| top 10 by failures
+
+// p95 latency over time
+AppRequests
+| where TimeGenerated > ago(24h)
+| summarize p95 = percentile(DurationMs, 95) by bin(TimeGenerated, 5m)
+| render timechart
+
+// Pods restarting in AKS (Container Insights)
+KubePodInventory
+| where TimeGenerated > ago(1h)
+| summarize restarts = max(PodRestartCount) by Name, Namespace
+| where restarts > 3
+
+// Who deleted something (Activity Log)
+AzureActivity
+| where OperationNameValue endswith "DELETE" and ActivityStatusValue == "Success"
+| project TimeGenerated, Caller, ResourceGroup, _ResourceId
+```
+
+> **Follow-up trap:** "Query is slow and expensive?" — Filter on `TimeGenerated` first, `where` before `join`/`summarize`, `project` only needed columns, avoid `contains` (use `has` — term index), and query the smallest table/tier.
+
+### Q76. How do alerts work in Azure Monitor?
+**Level:** Intermediate
+
+**Alert rules (metric, log search, activity log, Prometheus, smart detection) evaluate a signal and fire to action groups (email, SMS, webhook, Logic App, Function, ITSM, Event Hub); alert processing rules suppress or route alerts (e.g., during maintenance).**
+
+> **Follow-up trap:** "Metric alert vs log alert for CPU?" — Metric alerts are near-real-time and cheap; log alerts query on a schedule (latency + query cost). Use metric alerts where possible; dynamic thresholds to reduce noise.
+
+### Q77. How do you control Log Analytics cost?
+**Level:** Intermediate
+
+**Collect less (DCR transformations/filters, avoid verbose tables), use Basic/Auxiliary log plans for high-volume low-query data, set table-level retention and archive, use commitment tiers for predictable volume, and set daily caps for non-prod.**
+
+> **Follow-up trap:** "Daily cap in production?" — Dangerous: data stops being collected once hit, blinding you during an incident (often exactly when log volume spikes).
+
+---
+
+## 11. IaC & DevOps on Azure
+
+### Q78. Bicep vs ARM templates vs Terraform?
+**Level:** Intermediate
+
+**ARM templates are Azure's native JSON IaC; Bicep is a cleaner DSL that transpiles to ARM (same engine, day-0 support for new resource types, no state file); Terraform (azurerm/azapi providers) is multi-cloud with a state file, plan, and a large module ecosystem.**
+
+| | ARM JSON | Bicep | Terraform |
+|---|---|---|---|
+| Language | Verbose JSON | Concise DSL | HCL |
+| State | Azure is the state | Azure is the state | State file (azurerm backend in blob, lease locking) |
+| New API support | Day 0 | Day 0 | azurerm lags; `azapi` provider gives day 0 |
+| Preview | `what-if` | `what-if` | `plan` |
+| Drift/deletes | Complete mode (risky) / Deployment Stacks | Deployment Stacks manage deletion & deny settings | Plan shows drift; destroys removed resources |
+| Multi-cloud | No | No | Yes |
+
+```bash
+az deployment group what-if -g rg-app -f main.bicep -p env=prod
+az stack group create -n app-stack -g rg-app -f main.bicep \
+  --action-on-unmanage deleteResources --deny-settings-mode denyWriteAndDelete
+```
+
+> **Follow-up trap:** "Bicep has no state — how does it know what to delete?" — Incremental deployments **don't delete** resources removed from the template. Use **Deployment Stacks** (`actionOnUnmanage`) for lifecycle management. Terraform state for azurerm: storage account blob backend with Entra auth (`use_azuread_auth`), blob lease for locking, versioning + soft delete for recovery.
+
+### Q79. Azure DevOps vs GitHub Actions for Azure deployments?
+**Level:** Intermediate
+
+**Both deploy to Azure well; Azure DevOps offers Boards, Repos, Pipelines (YAML multi-stage, environments with approvals/checks), Artifacts and Test Plans in one suite; GitHub Actions is tightly integrated with GitHub repos, the marketplace, Advanced Security, and is where Microsoft is investing most new DevOps features.**
+
+| | Azure DevOps Pipelines | GitHub Actions |
+|---|---|---|
+| Auth to Azure | Service connection with **workload identity federation** | `azure/login` with OIDC federated credential |
+| Gates | Environments: approvals, checks (business hours, Azure Monitor, REST) | Environments: required reviewers, wait timers, branch rules |
+| Templates | `extends`/stage/job templates, required templates checks | Reusable workflows, composite actions |
+| Agents | Microsoft-hosted, self-hosted, Managed DevOps Pools / scale set agents | GitHub-hosted (incl. Azure private networking), self-hosted, ARC |
+| Security | Pipeline permissions, protected resources | Advanced Security (CodeQL, secret scanning, dependency review) |
+
+> **Follow-up trap:** "Service connection uses a client secret that expired and broke all pipelines?" — Convert it to **workload identity federation** (supported conversion in the UI) — no secrets to expire or leak.
+
+### Q80. How do you deploy to private Azure resources from CI?
+**Level:** Advanced
+
+**Run agents inside the network: Azure DevOps Managed DevOps Pools / self-hosted agents in a VNet, GitHub-hosted runners with Azure private networking or self-hosted runners in a VNet; or use pull-based GitOps (Flux/ArgoCD) inside AKS so CI only pushes images and Git changes.**
+
+> **Follow-up trap:** "Temporarily open the firewall to the hosted agent IP during deploy?" — Fragile and insecure (shared IP ranges, race conditions, left-open rules). Network-injected agents or pull-based GitOps are the proper fixes.
+
+### Q81. How do you structure Terraform for multiple Azure subscriptions/environments?
+**Level:** Advanced
+
+**Separate state per environment/component (one backend key per env per stack), separate root modules or directories per env calling shared versioned modules (Azure Verified Modules), provider aliases for cross-subscription resources (e.g., private DNS in connectivity sub), and per-env pipeline identities with least-privilege RBAC.**
+
+```hcl
+terraform {
+  backend "azurerm" {
+    resource_group_name  = "rg-tfstate"
+    storage_account_name = "sttfstateprod"
+    container_name       = "tfstate"
+    key                  = "prod/network.tfstate"
+    use_azuread_auth     = true
+    use_oidc             = true
+  }
+}
+provider "azurerm" {
+  features {}
+  subscription_id = var.app_subscription_id
+}
+provider "azurerm" {
+  alias           = "connectivity"
+  features {}
+  subscription_id = var.connectivity_subscription_id
+}
+```
+
+> **Follow-up trap:** "State lock stuck in azurerm?" — It's a blob **lease**; after confirming no run is active, `terraform force-unlock <id>` (or break the lease on the blob). Never break it while another apply is running.
+
+### Q82. What is Azure Verified Modules (AVM) and why use it?
+**Level:** Basic
+
+**AVM is Microsoft's official, consistently-structured library of Bicep and Terraform modules (resource modules and pattern modules) with built-in best practices like diagnostics, locks, RBAC and private endpoints — the supported successor to older community module sets (CARML, TFVM).**
+
+> **Follow-up trap:** "Pin module versions?" — Always pin (`version = "x.y.z"`); upgrades can change defaults/resources. Test upgrades in non-prod.
+
+---
+
+## 12. Security, Backup, DR & Cost
+
+### Q83. What is Microsoft Defender for Cloud?
+**Level:** Intermediate
+
+**Defender for Cloud is a CNAPP: free foundational CSPM (Secure Score, recommendations against the Microsoft Cloud Security Benchmark), paid Defender CSPM (attack path analysis, cloud security explorer, agentless scanning, code-to-cloud), and workload protection plans (Servers, Containers, Storage, SQL, Key Vault, App Service, APIs, AI) — across Azure, AWS and GCP.**
+
+> **Follow-up trap:** "Defender for Containers — what does it cover?" — Registry/runtime vulnerability assessment (agentless), runtime threat detection on nodes (sensor DaemonSet), K8s control-plane audit-log analysis, and admission policy via Azure Policy/Gatekeeper.
+
+### Q84. Azure Backup vs Azure Site Recovery?
+**Level:** Intermediate
+
+**Azure Backup protects data with point-in-time recovery (VMs, disks, files, SQL/SAP HANA in VMs, blobs, AKS, PostgreSQL) to Recovery Services or Backup vaults; Azure Site Recovery replicates whole VMs (Azure-to-Azure, VMware/Hyper-V/physical to Azure) continuously for failover — Backup is for RPO in hours/days and data corruption; ASR is for minutes-level RTO/RPO disaster recovery.**
+
+| | Azure Backup | Azure Site Recovery |
+|---|---|---|
+| Goal | Restore data/points in time | Fail over running workloads |
+| RPO | Backup frequency (hourly–daily) | Seconds–minutes (continuous replication) |
+| RTO | Hours (restore) | Minutes (recovery plans) |
+| Protects against ransomware/deletion | Yes (soft delete, immutable vault, MUA) | Limited — replicates corruption too (use recovery points) |
+| Testing | Restore drills | **Test failover** into isolated VNet with no prod impact |
+
+> **Follow-up trap:** "Ransomware deleted backups too?" — Enable **soft delete** (always-on option), **immutable vaults** (locked), and **multi-user authorization** via Resource Guard in a separate tenant/subscription so a compromised admin can't disable protection.
+
+### Q85. Explain DR strategies on Azure with RTO/RPO.
+**Level:** Advanced
+
+**Same patterns as any cloud — backup/restore (hours), pilot light/warm standby (ASR replication or scaled-down secondary region, minutes–hours), and active-active multi-region (near-zero) — implemented with GZRS/RA-GZRS storage, SQL failover groups, Cosmos DB multi-region writes, ASR, and Front Door/Traffic Manager for global failover.**
+
+| Strategy | Azure building blocks | RPO / RTO |
+|---|---|---|
+| Backup & restore | Azure Backup with cross-region restore, GRS backups, IaC | Hours / hours |
+| Pilot light | ASR for VMs, geo-replicated DB, IaC for the rest | Minutes / tens of minutes–hours |
+| Warm standby | Scaled-down AKS/App Service in region 2, SQL failover group, ACR geo-replication | Seconds–minutes / minutes |
+| Active-active | Front Door + both regions live, Cosmos DB multi-region writes | ~0 / ~0 |
+
+> **Follow-up trap:** "Region pair guarantees capacity in a disaster?" — No. Paired regions give prioritized recovery and sequential updates, not reserved capacity. Use **capacity reservations** for critical DR VMs, and note not every region has a pair (some newer regions are unpaired) — choose secondaries explicitly.
+
+### Q86. How do you manage and optimize Azure costs?
+**Level:** Intermediate
+
+**Cost Management + Billing for visibility (cost analysis, budgets with action groups, anomaly alerts, exports), tagging and policy for allocation, Azure Advisor for rightsizing/idle resources, then commitments (Reservations, Savings Plan), Azure Hybrid Benefit, Spot, autoscale/auto-shutdown, and storage tiering.**
+
+Checklist:
+- Delete orphaned disks, public IPs, NICs, old snapshots; deallocate (not just stop from OS) VMs.
+- Right-size AKS: cluster autoscaler/NAP, Spot user pools, correct requests; AKS cost analysis add-on.
+- Log Analytics ingestion control (biggest surprise item).
+- Dev/Test subscriptions for non-prod pricing.
+- Private endpoint/Firewall/NAT data processing charges — design hub traffic carefully.
+
+> **Follow-up trap:** "VM shut down from inside the OS still billed?" — Yes. Status "Stopped" still bills compute; only **Stopped (deallocated)** stops compute billing (disks still bill).
+
+### Q87. How do you secure an Azure subscription baseline?
+**Level:** Advanced
+
+**Policy-driven landing zone: Entra with MFA/Conditional Access and PIM, no standing Owner, managed identities/WIF for workloads, deny public endpoints via Policy (require Private Endpoints), diagnostic settings everywhere to a central workspace, Defender for Cloud plans, Key Vault with RBAC and purge protection, network hub with Firewall and DDoS, and resource locks on critical shared resources.**
+
+> **Follow-up trap:** "Biggest real-world Azure misconfiguration?" — Storage accounts with shared-key/anonymous access, over-privileged service principals with long-lived secrets (often Contributor at subscription), NSGs allowing RDP/SSH from Internet, and Key Vaults on access policies where Contributors can grant themselves secrets.
+
+---
+
+## 13. AWS ↔ Azure Mapping & HA Design
+
+### Q88. Map common AWS services to Azure equivalents.
+**Level:** Basic
+
+**Most AWS services have a direct Azure counterpart, but the models differ in important places — subnets are regional in Azure, identity is centered on Entra ID, and resource groups have no AWS equivalent.**
+
+| Area | AWS | Azure |
+|---|---|---|
+| Hierarchy | Organizations, OUs, accounts | Management groups, subscriptions, resource groups |
+| Guardrails | SCPs / RCPs, Config rules | Azure Policy |
+| Landing zone | Control Tower | Azure Landing Zones (CAF) |
+| Identity (workforce) | IAM Identity Center | Entra ID |
+| Workload identity | IAM roles, instance profiles | Managed identities |
+| OIDC CI federation | IAM OIDC provider + AssumeRoleWithWebIdentity | Federated identity credentials (WIF) |
+| K8s pod identity | IRSA / EKS Pod Identity | AKS Workload Identity |
+| Network | VPC (AZ-scoped subnets) | VNet (regional subnets) |
+| Firewall rules | Security groups / NACLs | NSGs / ASGs |
+| Routing | Route tables | Route tables (UDRs) |
+| Outbound NAT | NAT Gateway | NAT Gateway |
+| Hub routing | Transit Gateway / Cloud WAN | Hub-spoke + peering / Virtual WAN |
+| Private service access | Interface endpoint (PrivateLink) | Private Endpoint (Private Link) |
+| Gateway endpoint | S3/DynamoDB gateway endpoints | Service endpoints |
+| Dedicated link | Direct Connect | ExpressRoute |
+| L4 LB | NLB | Azure Load Balancer |
+| L7 LB | ALB | Application Gateway |
+| Global edge L7 + CDN | CloudFront (+ Global Accelerator) | Front Door |
+| DNS routing | Route 53 | Azure DNS + Traffic Manager |
+| WAF / DDoS | AWS WAF / Shield | Azure WAF / DDoS Protection |
+| VMs / autoscale | EC2 / ASG | VMs / VMSS |
+| Managed K8s | EKS | AKS |
+| Serverless containers | Fargate, App Runner, ECS | Container Apps, ACI |
+| PaaS web | Elastic Beanstalk / App Runner | App Service |
+| Functions | Lambda | Azure Functions |
+| Registry | ECR | ACR |
+| Object storage | S3 | Blob Storage |
+| File storage | EFS / FSx | Azure Files / Azure NetApp Files |
+| Block storage | EBS | Managed Disks |
+| Relational | RDS / Aurora | Azure SQL / PostgreSQL & MySQL Flexible Server |
+| NoSQL | DynamoDB | Cosmos DB |
+| Cache | ElastiCache | Azure Managed Redis (successor to Azure Cache for Redis) |
+| Queue | SQS | Storage Queues / Service Bus queues |
+| Pub/sub | SNS | Service Bus topics / Event Grid |
+| Event bus | EventBridge | Event Grid |
+| Streaming | Kinesis / MSK | Event Hubs (Kafka-compatible) |
+| Secrets / keys | Secrets Manager / Parameter Store / KMS | Key Vault / App Configuration / Managed HSM |
+| Metrics + logs | CloudWatch | Azure Monitor + Log Analytics |
+| APM / tracing | X-Ray / Application Signals | Application Insights |
+| API audit | CloudTrail | Activity Log (+ Entra audit logs) |
+| Config compliance | AWS Config | Azure Policy compliance / Resource Graph |
+| Security posture | Security Hub / GuardDuty / Inspector | Defender for Cloud |
+| SIEM | Security Lake + 3rd party | Microsoft Sentinel |
+| Backup / DR | AWS Backup / Elastic Disaster Recovery | Azure Backup / Site Recovery |
+| IaC native | CloudFormation / CDK | ARM / Bicep |
+| Bastion | Session Manager | Azure Bastion |
+| Patching | SSM Patch Manager | Azure Update Manager |
+| Cost | Cost Explorer, Budgets, Savings Plans | Cost Management, Budgets, Reservations / Savings Plan |
+
+> **Follow-up trap:** "Biggest conceptual difference that bites AWS engineers on Azure?" — Subnets span zones (zonal placement is on the resource, not the subnet), NSG default rules allow all VNet-internal traffic including peered VNets, Azure RBAC is additive with Policy as the deny mechanism (no SCP-style principal ceilings), and resource groups act as lifecycle boundaries.
+
+### Q89. Design a highly available, secure web application on Azure. (Full answer)
+**Level:** Advanced
+
+**Put Front Door Premium with WAF at the global edge, route privately (Private Link origins) to a zone-redundant regional stack in a spoke VNet — AKS or Container Apps/App Service spread across three availability zones — backed by zone-redundant Azure SQL/PostgreSQL Flexible Server and Azure Managed Redis, with all PaaS behind Private Endpoints, workload identity for secrets in Key Vault, hub-and-spoke networking with Azure Firewall for egress, full observability, and a secondary region sized to the agreed RTO/RPO.**
+
+```
+Users
+  │
+Azure Front Door Premium  (global anycast, TLS, caching, WAF policy, health probes)
+  │   Private Link origin (no public ingress to region)
+  ▼
+┌──────────── Region 1 (primary) — spoke VNet, peered to hub ─────────────┐
+│ snet-agw : Application Gateway v2 / AGC (zone-redundant, internal)      │
+│ snet-aks : AKS Standard tier, CNI Overlay+Cilium, node pools zones 1-3  │
+│            system pool (tainted) + user pools (autoscaler/NAP)          │
+│            workload identity → Key Vault, SQL, Storage                  │
+│ snet-pe  : Private Endpoints → Azure SQL (zone-redundant, failover grp) │
+│            Key Vault (RBAC, purge protection), Storage (GZRS), ACR      │
+│            Azure Managed Redis (zone-redundant)                         │
+│ Outbound : UDR 0.0.0.0/0 → hub Azure Firewall (FQDN allow-list)         │
+└──────────────────────────────────────────────────────────────────────────┘
+Hub VNet: Azure Firewall (zones), Bastion, DNS Private Resolver, VPN/ER GW,
+          centralized privatelink.* DNS zones
+Region 2 (secondary): same IaC, warm standby (scaled-down AKS), SQL failover
+          group secondary, ACR geo-replica, GZRS read access; Front Door fails over
+```
+
+**1. Edge:** Front Door Premium terminates TLS near users, caches static content, applies WAF (managed default rule set + bot manager + rate limiting), and health-probes origins in both regions. Private Link origins mean the regional ingress has no public IP. (Alternative for single-region: public App Gateway WAF v2 with zone redundancy.)
+
+**2. Compute:** AKS Standard tier (uptime SLA) with node pools across zones 1/2/3, topology spread constraints and PDBs for every deployment, HPA/KEDA for pods, cluster autoscaler/NAP for nodes. Or, for lower ops burden, Container Apps (zone-redundant environment) or App Service Premium v3 with zone redundancy (≥3 instances) and deployment slots.
+
+**3. Data:** Azure SQL Database (Business Critical or Hyperscale, zone-redundant) with an **auto-failover group** to region 2, apps using the listener endpoint; or PostgreSQL Flexible Server with zone-redundant HA + cross-region read replica. Azure Managed Redis zone-redundant for sessions/cache. Blob Storage on GZRS/RA-GZRS. All with Private Endpoints and public network access disabled.
+
+**4. Identity & secrets:** No secrets in code or pipelines: workload identity (UAMI + federated credentials) for pods, Entra auth to SQL/Storage/Redis, Key Vault (RBAC model, purge protection) via the CSI driver for anything that must be a secret; Entra-integrated AKS with local accounts disabled; PIM for humans.
+
+**5. Network & security:** Hub-and-spoke, NSGs per subnet, Azure Firewall Premium for egress allow-listing and IDPS, DDoS Network Protection on the hub/public IPs, centralized private DNS zones, Azure Policy enforcing no public IPs/endpoints, diagnostic settings, allowed SKUs/regions; Defender for Cloud (CSPM + Containers + SQL + Key Vault + Storage).
+
+**6. Observability:** Application Insights (OpenTelemetry) for traces, managed Prometheus + Managed Grafana for metrics, Container Insights and resource logs into Log Analytics; SLO-based alerts (availability, p95 latency, error rate) to action groups; Front Door and WAF logs for edge visibility.
+
+**7. Delivery:** Bicep/Terraform (AVM modules) for everything, pipelines with workload identity federation, image build → scan → sign → push to ACR, GitOps (Flux/ArgoCD) for AKS manifests with progressive delivery (canary via Gateway API/Argo Rollouts), backward-compatible DB migrations.
+
+**8. Resilience & DR:**
+
+| Failure | Mitigation | Result |
+|---|---|---|
+| Node/pod failure | Replicas, PDBs, autoscaling | Transparent |
+| Zone failure | Zone-redundant LB/AppGW/AKS pools/SQL/Redis/Storage | Transparent (brief DB failover blip — apps retry) |
+| Region failure | Front Door failover to warm standby; SQL failover group; ACR geo-replica; IaC to scale region 2 | Minutes RTO, seconds RPO |
+| Data corruption / ransomware | SQL PITR + LTR, blob versioning/soft delete/immutability, Azure Backup immutable vault with MUA | Restore to point in time |
+
+Run chaos experiments (Azure Chaos Studio) and scheduled DR drills (failover group planned failover, ASR test failover).
+
+**9. Cost:** Reservations/Savings Plan for baseline nodes and SQL vCores, Spot user pool for batch/non-critical workloads, autoscaling to real demand, Log Analytics cost controls, budgets and anomaly alerts per subscription; decide warm-standby vs active-active by business RTO/RPO, not by default.
+
+> **Follow-up trap:** "Front Door is your single point of failure?" — It's a globally distributed service with a high SLA, but it has had incidents; for extreme requirements keep a documented fallback (e.g., Traffic Manager/DNS-based path to regional App Gateway with WAF) and short DNS TTLs. Also call out the remaining risks: DNS resolution of private endpoints during failover (DNS zones and resolvers must exist in both regions), SQL failover-group RPO for forced failover, and quota/capacity in the secondary region — reserve capacity for critical tiers.
