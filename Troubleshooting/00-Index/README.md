@@ -1,4 +1,4 @@
-# DevOps Troubleshooting — 25 Production Scenarios
+# DevOps Troubleshooting — 40 Production Scenarios + Rapid-Fire
 
 ## How to Use This
 
@@ -18,7 +18,7 @@ Every check answers three questions:
 
 ---
 
-## The 25 Scenarios
+## The Scenarios
 
 | # | Scenario | Category | File |
 |---|----------|----------|------|
@@ -47,6 +47,22 @@ Every check answers three questions:
 | 23 | Canary deployments | Deployment | [23-Canary](../23-Canary-Deployments/) |
 | 24 | Multi-region failover | DR | [24-Multi-Region-Failover](../24-Multi-Region-Failover/) |
 | 25 | Complete end-to-end production outage | Incident | [25-Production-Outage](../25-Production-Outage-Investigation/) |
+| 26 | ImagePullBackOff / ErrImagePull | Kubernetes | [26-ImagePullBackOff](../26-ImagePullBackOff/) |
+| 27 | Pod Pending / Unschedulable | Kubernetes | [27-Pod-Pending](../27-Pod-Pending-Unschedulable/) |
+| 28 | Service has no endpoints | Kubernetes | [28-Service-No-Endpoints](../28-Service-No-Endpoints/) |
+| 29 | Rollout stuck / ProgressDeadlineExceeded | Deployment | [29-Rollout-Stuck](../29-Rollout-Stuck/) |
+| 30 | Node DiskPressure and evicted pods | Kubernetes | [30-DiskPressure](../30-Node-DiskPressure-Evictions/) |
+| 31 | High latency / slow application | Performance | [31-High-Latency](../31-High-Latency-Slow-App/) |
+| 32 | Helm release failures | Kubernetes | [32-Helm-Failures](../32-Helm-Release-Failures/) |
+| 33 | ArgoCD / GitOps sync issues | GitOps | [33-ArgoCD-Sync](../33-ArgoCD-GitOps-Sync-Issues/) |
+| 34 | Terraform drift and unexpected destroy | IaC | [34-Terraform-Drift](../34-Terraform-Drift-Unexpected-Destroy/) |
+| 35 | VM unreachable (SSH / SG / NACL / routes) | Cloud Networking | [35-VM-Unreachable](../35-VM-Unreachable-SSH-Network/) |
+| 36 | S3 / Blob storage Access Denied | Security | [36-Storage-Access-Denied](../36-Cloud-Storage-Access-Denied/) |
+| 37 | Service mesh / Istio mTLS failures | Networking | [37-Istio-mTLS](../37-Service-Mesh-mTLS-Failures/) |
+| 38 | CronJob / Job failures | Kubernetes | [38-CronJob-Job](../38-CronJob-Job-Failures/) |
+| 39 | Linux server troubleshooting | Linux | [39-Linux-Server](../39-Linux-Server-Troubleshooting/) |
+| 40 | Cluster upgrade failures (EKS/AKS) | Kubernetes | [40-Cluster-Upgrade](../40-Cluster-Upgrade-Failures/) |
+| 41 | **Rapid-fire: 80+ short scenario questions** | All | [41-Rapid-Fire](../41-Rapid-Fire-Scenarios/) |
 
 ---
 
@@ -74,3 +90,9 @@ When asked "how would you debug X", answer in this pattern:
  The most common root causes I've seen are [A], [B], [C].
  To prevent this I would [prevention measure]."
 ```
+
+---
+
+## Theory / Concepts
+
+For "what is X" questions (Terraform state, Docker commands, K8s objects, etc.) see [Interview-Concepts](../../Interview-Concepts/00-Index/).
